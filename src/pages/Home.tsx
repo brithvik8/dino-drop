@@ -26,12 +26,12 @@ import {
   getFileSharingUrl,
 } from '@/lib/code';
 import {
-  supabase,
+  createSnippet,
+  getSharedFile,
   formatFileSize,
   validateFileForUpload,
   uploadSharedFile,
-  type SharedFile,
-} from '@/lib/supabase';
+} from '@/lib/api';
 import { SpinosaurusLogo } from '@/components/SpinosaurusLogo';
 
 function getModalFileIcon(fileName: string) {
@@ -56,7 +56,6 @@ interface UploadSuccessInfo {
 
 export default function Home() {
   const navigate = useNavigate();
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [codeInput, setCodeInput] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -70,20 +69,11 @@ export default function Home() {
     setError(null);
     setCreating(true);
     try {
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const code = generateCode();
-        const { error: insertError } = await supabase
-          .from('snippets')
-          .insert({ code, content: '' });
-        if (!insertError) {
-          navigate(`/e/${code}`);
-          return;
-        }
-        if (insertError.code !== '23505') {
-          throw insertError;
-        }
+      const res = await createSnippet({ content: '' });
+      if (!res.snippet) {
+        throw new Error(res.error || 'Could not generate a unique code.');
       }
-      throw new Error('Could not generate a unique code after several tries.');
+      navigate(`/e/${res.snippet.code}`);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -207,11 +197,7 @@ export default function Home() {
     if (isValidSnippetCode(normalized)) {
       // Check if this code was registered as a shared file first
       try {
-        const { data: fileData } = await supabase
-          .rpc('get_shared_file', { p_code: normalized })
-          .maybeSingle();
-
-        const file = fileData as SharedFile | null;
+        const { file } = await getSharedFile(normalized);
         if (file) {
           const clean = getCleanCode(file.code || normalized);
           navigate(`/f/#${clean}`);

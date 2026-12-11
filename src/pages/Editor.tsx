@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
-  Save,
-  Link as LinkIcon,
   Check,
   Loader2,
   AlertCircle,
   ArrowLeft,
   ExternalLink,
+  Save,
+  Link as LinkIcon,
+  Lock,
+  KeyRound,
 } from 'lucide-react';
-import { supabase, type Snippet } from '@/lib/supabase';
-import { isValidCode, normalizeCode } from '@/lib/code';
+import {
+  createSnippet,
+  getEditToken,
+  getSnippet,
+  saveEditToken,
+  updateSnippet,
+  type Snippet,
+} from '@/lib/api';
+import { isValidSnippetCode, normalizeCode } from '@/lib/code';
 
 type Status = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -23,6 +32,13 @@ export default function Editor() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [snippet, setSnippet] = useState<Snippet | null>(null);
   const [text, setText] = useState('');
+  const [canEdit, setCanEdit] = useState(true);
+  const [editToken, setEditToken] = useState<string | null>(() =>
+    code ? getEditToken(code) : null
+  );
+  const [tokenInput, setTokenInput] = useState('');
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
   const [status, setStatus] = useState<Status>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -31,31 +47,36 @@ export default function Editor() {
   useEffect(() => {
     let active = true;
     async function load() {
-      if (!rawCode || !isValidCode(normalizeCode(rawCode))) {
+      if (!rawCode || !isValidSnippetCode(normalizeCode(rawCode))) {
         setLoadError('This code is invalid. Codes are 6 characters, A–Z and 2–9.');
         setLoading(false);
         return;
       }
       const normalized = normalizeCode(rawCode);
-      const { data, error } = await supabase
-        .from('snippets')
-        .select('*')
-        .eq('code', normalized)
-        .maybeSingle();
+      const storedToken = getEditToken(normalized);
+      setEditToken(storedToken);
 
-      if (!active) return;
+      try {
+        const res = await getSnippet(normalized, storedToken);
+        if (!active) return;
 
-      if (error) {
+        if (res.error) {
+          setLoadError(res.error);
+          setLoading(false);
+          return;
+        }
+        if (res.snippet) {
+          setSnippet(res.snippet);
+          setText(res.snippet.content);
+          setCanEdit(res.canEdit);
+        } else {
+          setSnippet(null);
+          setText('');
+          setCanEdit(true);
+        }
+      } catch {
+        if (!active) return;
         setLoadError('Could not reach the database. Please try again.');
-        setLoading(false);
-        return;
-      }
-      if (data) {
-        setSnippet(data);
-        setText(data.content);
-      } else {
-        setSnippet(null);
-        setText('');
       }
       setLoading(false);
     }
@@ -71,8 +92,46 @@ export default function Editor() {
     }
   }, [rawCode, navigate]);
 
+  async function handleUnlockWithToken(e: React.FormEvent) {
+    e.preventDefault();
+    const candidate = tokenInput.trim();
+    if (!candidate) {
+      setTokenError('Please enter your private edit token.');
+      return;
+    }
+    setTokenError(null);
+    const res = await getSnippet(code, candidate);
+    if (res.error) {
+      setTokenError(res.error);
+      return;
+    }
+    if (!res.canEdit) {
+      setTokenError('Invalid edit token for this snippet.');
+      return;
+    }
+    saveEditToken(code, candidate);
+    setEditToken(candidate);
+    setCanEdit(true);
+    setTokenInput('');
+    if (res.snippet) {
+      setSnippet(res.snippet);
+      setText(res.snippet.content);
+    }
+  }
+
+  async function handleCopyEditToken() {
+    if (!editToken) return;
+    try {
+      await navigator.clipboard.writeText(editToken);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 1800);
+    } catch {
+      setSaveError('Could not copy the edit token.');
+    }
+  }
+
   async function handleSave() {
-    if (!isValidCode(code)) {
+    if (!isValidSnippetCode(code)) {
       setSaveError('Invalid code.');
       return;
     }
@@ -80,41 +139,29 @@ export default function Editor() {
     setSaveError(null);
     try {
       if (snippet) {
-        const { error } = await supabase
-          .from('snippets')
-          .update({ content: text })
-          .eq('id', snippet.id);
-        if (error) throw error;
-      } else {
-        const { data, error } = await supabase
-          .from('snippets')
-          .insert({ code, content: text })
-          .select()
-          .maybeSingle();
-        if (error) {
-          if (error.code === '23505') {
-            const { data: existing, error: loadErr } = await supabase
-              .from('snippets')
-              .select('*')
-              .eq('code', code)
-              .maybeSingle();
-            if (loadErr) throw loadErr;
-            if (existing) {
-              const { error: updErr } = await supabase
-                .from('snippets')
-                .update({ content: text })
-                .eq('id', existing.id);
-              if (updErr) throw updErr;
-              setSnippet(existing);
-            } else {
-              throw new Error('Code was taken; could not save.');
-            }
-          } else {
-            throw error;
-          }
-        } else if (data) {
-          setSnippet(data);
+        const token = editToken || getEditToken(code);
+        if (!token) {
+          setCanEdit(false);
+          throw new Error('Unauthorized: missing private edit token for this snippet.');
         }
+        const res = await updateSnippet(code, text, token);
+        if (res.error || !res.snippet) {
+          if (res.status === 401 || res.status === 403) {
+            setCanEdit(false);
+          }
+          throw new Error(res.error || 'Save failed.');
+        }
+        setSnippet(res.snippet);
+      } else {
+        const res = await createSnippet({ code, content: text });
+        if (res.error || !res.snippet) {
+          throw new Error(res.error || 'Could not create snippet.');
+        }
+        setSnippet(res.snippet);
+        if (res.editToken) {
+          setEditToken(res.editToken);
+        }
+        setCanEdit(true);
       }
       setStatus('saved');
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -212,6 +259,35 @@ export default function Editor() {
           </div>
         )}
 
+        {!isNew && !canEdit && (
+          <div className="mb-4 rounded-md border border-purple-500/30 bg-[#111111] px-4 py-3 text-sm text-neutral-300">
+            <div className="flex items-center gap-2 font-medium text-purple-300">
+              <Lock className="h-4 w-4 shrink-0" />
+              Read-only view: editing requires the private edit token created with this snippet.
+            </div>
+            <form onSubmit={handleUnlockWithToken} className="mt-3 flex flex-wrap gap-2">
+              <input
+                type="password"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                placeholder="Paste private edit token to unlock"
+                aria-label="Private edit token"
+                className="min-w-[220px] flex-1 rounded-md border border-neutral-700 bg-black px-3 py-1.5 font-mono text-xs text-white placeholder:text-neutral-500 focus:border-[#800080] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#800080] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#A020F0]"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                Unlock
+              </button>
+            </form>
+            {tokenError && (
+              <p className="mt-2 text-xs text-red-400">{tokenError}</p>
+            )}
+          </div>
+        )}
+
         <div className="rounded-lg border border-neutral-800 bg-[#111111] shadow-sm">
           <textarea
             value={text}
@@ -219,6 +295,7 @@ export default function Editor() {
               setText(e.target.value);
               setStatus('idle');
             }}
+            readOnly={!isNew && !canEdit}
             placeholder="Type or paste your text here…"
             spellCheck={false}
             className="block h-[60vh] w-full resize-y rounded-lg border-0 bg-transparent p-5 font-mono text-sm leading-relaxed text-white placeholder:text-neutral-500 focus:outline-none focus:ring-0"
@@ -228,13 +305,15 @@ export default function Editor() {
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button
             onClick={handleSave}
-            disabled={status === 'saving'}
+            disabled={status === 'saving' || (!isNew && !canEdit)}
             className="inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:opacity-60"
             style={{
               backgroundColor: '#800080',
             }}
             onMouseEnter={(e) => {
-              if (status !== 'saving') e.currentTarget.style.backgroundColor = '#A020F0';
+              if (status !== 'saving' && (isNew || canEdit)) {
+                e.currentTarget.style.backgroundColor = '#A020F0';
+              }
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.backgroundColor = '#800080';
@@ -263,6 +342,25 @@ export default function Editor() {
               </>
             )}
           </button>
+
+          {canEdit && editToken && (
+            <button
+              type="button"
+              onClick={handleCopyEditToken}
+              className="inline-flex items-center gap-2 rounded-lg border border-neutral-700 bg-[#111111] px-4 py-2.5 text-sm font-semibold text-neutral-200 transition hover:border-purple-500/60 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+              title="Copy your private edit token to edit from another device"
+            >
+              {copiedToken ? (
+                <>
+                  <Check className="h-4 w-4" style={{ color: '#A020F0' }} /> Token Copied!
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-4 w-4" /> Copy Edit Token
+                </>
+              )}
+            </button>
+          )}
 
           <div className="ml-auto text-sm">
             {status === 'saved' && (

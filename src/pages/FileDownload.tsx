@@ -15,16 +15,14 @@ import {
   CheckCircle2,
   Upload,
   RefreshCw,
-  X,
 } from 'lucide-react';
 import {
-  supabase,
+  getSharedFile,
   type SharedFile,
-  STORAGE_BUCKET,
   formatFileSize,
   validateFileForUpload,
   uploadSharedFile,
-} from '@/lib/supabase';
+} from '@/lib/api';
 import {
   extractFileCode,
   getFileSharingUrl,
@@ -96,22 +94,26 @@ export default function FileDownload() {
       setLoadError(null);
       setCustomCodeInput(getCleanCode(code));
 
-      const { data, error } = await supabase
-        .rpc('get_shared_file', { p_code: code })
-        .maybeSingle();
+      try {
+        const res = await getSharedFile(code);
+        if (!active) return;
 
-      if (!active) return;
+        if (res.error) {
+          setLoadError(`Could not reach the database: ${res.error}`);
+          setLoading(false);
+          return;
+        }
 
-      if (error) {
-        setLoadError(`Could not reach the database: ${error.message || 'Please try again.'}`);
-        setLoading(false);
-        return;
-      }
-
-      if (data) {
-        setFile(data as SharedFile);
-      } else {
-        setFile(null);
+        if (res.file) {
+          setFile(res.file);
+          setImagePreviewUrl(res.previewUrl ?? null);
+        } else {
+          setFile(null);
+          setImagePreviewUrl(null);
+        }
+      } catch {
+        if (!active) return;
+        setLoadError('Could not reach the database. Please try again.');
       }
       setLoading(false);
     }
@@ -121,30 +123,6 @@ export default function FileDownload() {
       active = false;
     };
   }, [code]);
-
-  useEffect(() => {
-    let active = true;
-    if (!file) {
-      setImagePreviewUrl(null);
-      return;
-    }
-    const ext = file.file_name.split('.').pop()?.toLowerCase() || '';
-    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) {
-      supabase.storage
-        .from(STORAGE_BUCKET)
-        .createSignedUrl(file.storage_path, 3600)
-        .then(({ data }) => {
-          if (active && data?.signedUrl) {
-            setImagePreviewUrl(data.signedUrl);
-          }
-        });
-    } else {
-      setImagePreviewUrl(null);
-    }
-    return () => {
-      active = false;
-    };
-  }, [file]);
 
   function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
@@ -195,6 +173,11 @@ export default function FileDownload() {
     }
 
     setFile(res.data);
+    const refreshed = await getSharedFile(res.data.code);
+    if (refreshed.file) {
+      setFile(refreshed.file);
+      setImagePreviewUrl(refreshed.previewUrl ?? null);
+    }
     setJustUploadedLocal(true);
     setUploading(false);
 
@@ -209,47 +192,22 @@ export default function FileDownload() {
     setDownloadError(null);
 
     try {
-      // 1. First attempt: create a short-lived signed download URL (valid for 5 minutes / 300s)
-      const { data: signedData, error: signError } = await supabase.storage
-        .from(STORAGE_BUCKET)
-        .createSignedUrl(file.storage_path, 300, {
-          download: file.file_name,
-        });
-
-      if (signedData?.signedUrl) {
-        const link = document.createElement('a');
-        link.href = signedData.signedUrl;
-        link.download = file.file_name;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setDownloading(false);
-        return;
+      const res = await getSharedFile(file.code);
+      if (res.error) {
+        throw new Error(res.error);
+      }
+      if (!res.file || !res.downloadUrl) {
+        throw new Error('This file is no longer available or has expired.');
       }
 
-      if (signError) {
-        // Fallback: download directly as a Blob
-        const { data: blob, error: dlError } = await supabase.storage
-          .from(STORAGE_BUCKET)
-          .download(file.storage_path);
-
-        if (dlError || !blob) {
-          throw dlError || new Error('Could not download file from storage.');
-        }
-
-        const blobUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.download = file.file_name;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
-        setDownloading(false);
-        return;
-      }
-
-      throw new Error('Download URL could not be generated.');
+      const link = document.createElement('a');
+      link.href = res.downloadUrl;
+      link.download = res.file.file_name;
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setDownloading(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Download failed. Please try again.';
       setDownloadError(msg);
