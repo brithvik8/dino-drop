@@ -7,7 +7,6 @@ import {
   getExtension,
   sanitizeStorageFileName,
   verifyFileMagicBytes,
-  verifySvgStreamSafety,
 } from '../../server/fileValidation.js';
 import {
   type ApiRequest,
@@ -25,7 +24,6 @@ import {
   deleteStorageObject,
   headStorageObject,
   readStorageObjectHeadBytes,
-  readStorageObjectStream,
 } from '../../server/storage.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -118,11 +116,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
     }
 
-    // 1. Verify object exists in Neon Object Storage and check actual byte size
-    let actualSize = 0;
+    // 1. Copy staging object to a brand-new immutable key FIRST so the client cannot mutate
+    //    the object between validation and finalization (eliminates TOCTOU).
+    const cleanCode = record.code.slice(1);
+    const sanitizedName = sanitizeStorageFileName(record.file_name);
+    const finalPath = `uploads/${cleanCode}/${crypto.randomUUID()}-${sanitizedName}`;
+
     try {
-      const head = await headStorageObject(record.storage_path);
-      actualSize = Number(head.ContentLength ?? 0);
+      await copyStorageObject({
+        sourceKey: record.storage_path,
+        destKey: finalPath,
+        contentType: record.file_type || 'application/octet-stream',
+      });
     } catch {
       await purgeSingleFileRecord(record.id, record.storage_path);
       return sendJson(res, 400, {
@@ -130,50 +135,42 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
     }
 
-    const declaredSize = Number(record.file_size);
-    if (!Number.isFinite(actualSize) || actualSize <= 0 || actualSize > MAX_FILE_SIZE_BYTES) {
-      await purgeSingleFileRecord(record.id, record.storage_path);
-      return sendJson(res, 400, {
-        error: 'Uploaded file size exceeds the 50 MiB limit or is empty.',
-      });
-    }
+    // 2. Validate size & magic bytes directly on the immutable finalized object
+    try {
+      const head = await headStorageObject(finalPath);
+      const actualSize = Number(head.ContentLength ?? 0);
+      const declaredSize = Number(record.file_size);
 
-    if (actualSize !== declaredSize) {
-      await purgeSingleFileRecord(record.id, record.storage_path);
-      return sendJson(res, 400, {
-        error: 'Uploaded file size does not match the declared file size.',
-      });
-    }
-
-    // 2. Verify content structure / magic bytes on the server
-    const ext = getExtension(record.file_name) as AllowedExtension;
-    if (ext === 'svg') {
-      const stream = await readStorageObjectStream(record.storage_path);
-      const svgCheck = await verifySvgStreamSafety(stream);
-      if (!svgCheck.valid) {
+      if (!Number.isFinite(actualSize) || actualSize <= 0 || actualSize > MAX_FILE_SIZE_BYTES) {
+        await deleteStorageObject(finalPath).catch(() => {});
         await purgeSingleFileRecord(record.id, record.storage_path);
-        return sendJson(res, 400, { error: svgCheck.error });
+        return sendJson(res, 400, {
+          error: 'Uploaded file size exceeds the 50 MiB limit or is empty.',
+        });
       }
-    } else {
-      const headBytes = await readStorageObjectHeadBytes(record.storage_path, 4096);
+
+      if (actualSize !== declaredSize) {
+        await deleteStorageObject(finalPath).catch(() => {});
+        await purgeSingleFileRecord(record.id, record.storage_path);
+        return sendJson(res, 400, {
+          error: 'Uploaded file size does not match the declared file size.',
+        });
+      }
+
+      const ext = getExtension(record.file_name) as AllowedExtension;
+      const headBytes = await readStorageObjectHeadBytes(finalPath, ext === 'svg' ? 65536 : 4096);
       const contentCheck = verifyFileMagicBytes(ext, headBytes);
       if (!contentCheck.valid) {
+        await deleteStorageObject(finalPath).catch(() => {});
         await purgeSingleFileRecord(record.id, record.storage_path);
         return sendJson(res, 400, { error: contentCheck.error });
       }
+    } catch (valErr) {
+      await deleteStorageObject(finalPath).catch(() => {});
+      throw valErr;
     }
 
-    // 3. Promote staging object to an immutable finalized key that the client never had a PUT URL for
-    const cleanCode = record.code.slice(1);
-    const sanitizedName = sanitizeStorageFileName(record.file_name);
-    const finalPath = `uploads/${cleanCode}/${crypto.randomUUID()}-${sanitizedName}`;
-
-    await copyStorageObject({
-      sourceKey: record.storage_path,
-      destKey: finalPath,
-      contentType: record.file_type || 'application/octet-stream',
-    });
-
+    // 3. Atomically finalize metadata pointing to the validated immutable key
     const updated = (await sql`
       UPDATE public.shared_files
       SET status = 'ready',

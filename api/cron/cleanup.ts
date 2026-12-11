@@ -31,8 +31,27 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    const result = await cleanupExpiredFiles({ force: true, limit: 500 });
-    return sendJson(res, 200, { ok: true, ...result });
+    let deletedFiles = 0;
+    let deletedStorageObjects = 0;
+    let deletedRateLimits = 0;
+    let deletedOrphanedStagingObjects = 0;
+
+    for (let batch = 0; batch < 5; batch++) {
+      const r = await cleanupExpiredFiles({ force: true, limit: 500 });
+      deletedFiles += r.deletedFiles;
+      deletedStorageObjects += r.deletedStorageObjects;
+      deletedRateLimits += r.deletedRateLimits;
+      deletedOrphanedStagingObjects += r.deletedOrphanedStagingObjects;
+      if (r.deletedFiles < 500) break;
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      deletedFiles,
+      deletedStorageObjects,
+      deletedRateLimits,
+      deletedOrphanedStagingObjects,
+    });
   } catch (err) {
     console.error('/api/cron/cleanup error:', err);
     return sendJson(res, 500, { error: 'Cleanup failed.' });

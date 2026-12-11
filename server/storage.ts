@@ -6,6 +6,7 @@ import {
   PutObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
@@ -144,19 +145,6 @@ export async function readStorageObjectHeadBytes(key: string, maxBytes = 4096): 
   return res.Body.transformToByteArray();
 }
 
-export async function readStorageObjectStream(key: string): Promise<AsyncIterable<Uint8Array> | null> {
-  const s3 = getS3Client();
-  const bucket = getStorageBucket();
-  const res = await s3.send(
-    new GetObjectCommand({
-      Bucket: bucket,
-      Key: key,
-    })
-  );
-  if (!res.Body) return null;
-  return res.Body as unknown as AsyncIterable<Uint8Array>;
-}
-
 export async function deleteStorageObject(key: string): Promise<void> {
   const s3 = getS3Client();
   const bucket = getStorageBucket();
@@ -164,6 +152,23 @@ export async function deleteStorageObject(key: string): Promise<void> {
     new DeleteObjectCommand({
       Bucket: bucket,
       Key: key,
+    })
+  );
+}
+
+export async function listObjectsByPrefix(params: {
+  prefix: string;
+  continuationToken?: string;
+  maxKeys?: number;
+}) {
+  const s3 = getS3Client();
+  const bucket = getStorageBucket();
+  return s3.send(
+    new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: params.prefix,
+      ContinuationToken: params.continuationToken,
+      MaxKeys: params.maxKeys ?? 1000,
     })
   );
 }

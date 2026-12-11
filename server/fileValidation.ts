@@ -99,8 +99,20 @@ export function getExtension(fileName: string): string {
   return trimmed.slice(dotIdx + 1).toLowerCase();
 }
 
+export const INLINE_PREVIEW_IMAGE_EXTENSIONS = [
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+] as const;
+
 export function isImageExtension(ext: string): boolean {
   return (ALLOWED_IMAGE_EXTENSIONS as readonly string[]).includes(ext.toLowerCase());
+}
+
+export function isInlinePreviewableImage(ext: string): boolean {
+  return (INLINE_PREVIEW_IMAGE_EXTENSIONS as readonly string[]).includes(ext.toLowerCase());
 }
 
 export function sanitizeStorageFileName(originalName: string): string {
@@ -223,39 +235,6 @@ export function verifySvgTextSafety(text: string): { valid: true } | { valid: fa
       error: 'SVG files containing active scripts, entities, or event handlers are not permitted.',
     };
   }
-  return { valid: true };
-}
-
-export async function verifySvgStreamSafety(
-  stream: AsyncIterable<Uint8Array> | null
-): Promise<{ valid: true } | { valid: false; error: string }> {
-  if (!stream) {
-    return { valid: false, error: 'Uploaded SVG file is empty.' };
-  }
-
-  let tail = '';
-  let sawSvgTag = false;
-
-  for await (const chunk of stream) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if (containsNullByte(buf)) {
-      return { valid: false, error: 'SVG file contains binary null bytes.' };
-    }
-    const text = tail + buf.toString('utf8');
-    if (!sawSvgTag && /<svg[\s>]/i.test(text)) {
-      sawSvgTag = true;
-    }
-    const check = verifySvgTextSafety(text);
-    if (!check.valid) {
-      return check;
-    }
-    tail = text.slice(-256);
-  }
-
-  if (!sawSvgTag) {
-    return { valid: false, error: 'File content does not appear to be a valid SVG image.' };
-  }
-
   return { valid: true };
 }
 

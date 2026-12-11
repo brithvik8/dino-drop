@@ -1,13 +1,15 @@
 import { getSql } from './db.js';
-import { deleteStorageObject, deleteStorageObjects } from './storage.js';
+import { deleteStorageObject, deleteStorageObjects, listObjectsByPrefix } from './storage.js';
 
 let lastCleanupAt = 0;
 const CLEANUP_THROTTLE_MS = 5 * 60 * 1000; // 5 minutes
+const PENDING_ABANDONED_MS = 15 * 60 * 1000; // 15 minutes (3x presigned PUT 5m expiry)
 
 export interface CleanupResult {
   deletedFiles: number;
   deletedStorageObjects: number;
   deletedRateLimits: number;
+  deletedOrphanedStagingObjects: number;
 }
 
 export async function cleanupExpiredFiles(options?: {
@@ -16,19 +18,24 @@ export async function cleanupExpiredFiles(options?: {
 }): Promise<CleanupResult> {
   const now = Date.now();
   if (!options?.force && now - lastCleanupAt < CLEANUP_THROTTLE_MS) {
-    return { deletedFiles: 0, deletedStorageObjects: 0, deletedRateLimits: 0 };
+    return {
+      deletedFiles: 0,
+      deletedStorageObjects: 0,
+      deletedRateLimits: 0,
+      deletedOrphanedStagingObjects: 0,
+    };
   }
   lastCleanupAt = now;
 
   const sql = getSql();
   const limit = options?.limit ?? 100;
 
-  // Delete files past 24h expiration AND stale abandoned pending uploads older than 1 hour
+  // Delete files past 24h expiration AND abandoned pending uploads older than 15 minutes
   const expiredRows = (await sql`
     SELECT id, storage_path
     FROM public.shared_files
     WHERE expires_at <= now()
-       OR (status = 'pending' AND created_at <= now() - interval '1 hour')
+       OR (status = 'pending' AND created_at <= now() - interval '15 minutes')
     ORDER BY expires_at ASC
     LIMIT ${limit}
   `) as Array<{ id: string; storage_path: string }>;
@@ -52,6 +59,37 @@ export async function cleanupExpiredFiles(options?: {
     deletedFiles = deleted.length;
   }
 
+  // On forced/cron cleanup, also sweep orphaned S3 objects under pending/ with no active DB row
+  let deletedOrphanedStagingObjects = 0;
+  if (options?.force) {
+    try {
+      const listed = await listObjectsByPrefix({ prefix: 'pending/', maxKeys: 500 });
+      const candidates = (listed.Contents || []).filter((obj) => {
+        if (!obj.Key || !obj.LastModified) return false;
+        return Date.now() - obj.LastModified.getTime() > PENDING_ABANDONED_MS;
+      });
+
+      if (candidates.length > 0) {
+        const activeRows = (await sql`
+          SELECT storage_path
+          FROM public.shared_files
+          WHERE storage_path LIKE 'pending/%'
+        `) as Array<{ storage_path: string }>;
+        const activeSet = new Set(activeRows.map((r) => r.storage_path));
+        const orphanKeys = candidates
+          .map((c) => c.Key!)
+          .filter((k) => !activeSet.has(k));
+
+        if (orphanKeys.length > 0) {
+          await deleteStorageObjects(orphanKeys);
+          deletedOrphanedStagingObjects = orphanKeys.length;
+        }
+      }
+    } catch {
+      // Best-effort orphan sweep
+    }
+  }
+
   let deletedRateLimits = 0;
   try {
     const rl = (await sql`
@@ -64,7 +102,12 @@ export async function cleanupExpiredFiles(options?: {
     // Rate limit table may not exist yet on first run
   }
 
-  return { deletedFiles, deletedStorageObjects, deletedRateLimits };
+  return {
+    deletedFiles,
+    deletedStorageObjects,
+    deletedRateLimits,
+    deletedOrphanedStagingObjects,
+  };
 }
 
 export async function purgeSingleFileRecord(id: string, storagePath: string): Promise<void> {

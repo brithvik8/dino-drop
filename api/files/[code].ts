@@ -1,6 +1,6 @@
 import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup.js';
 import { getSql } from '../../server/db.js';
-import { getExtension, isImageExtension } from '../../server/fileValidation.js';
+import { getExtension, isInlinePreviewableImage } from '../../server/fileValidation.js';
 import {
   type ApiRequest,
   type ApiResponse,
@@ -91,7 +91,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
 
     const ext = getExtension(record.file_name);
-    const previewUrl = isImageExtension(ext)
+    // Disable inline previews for SVG to prevent active-content execution
+    const previewUrl = isInlinePreviewableImage(ext)
       ? await createPresignedGetUrl({
           key: record.storage_path,
           fileName: record.file_name,

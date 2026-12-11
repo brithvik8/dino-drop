@@ -17,8 +17,17 @@ import {
 } from '../../server/http.js';
 import { createPresignedPutUrl } from '../../server/storage.js';
 
-// Default 4 GiB cap leaves safe headroom below Neon Free plan's 5 GB Object Storage limit
-const DEFAULT_MAX_TOTAL_STORAGE_BYTES = 4 * 1024 * 1024 * 1024;
+// Default 3.5 GiB cap leaves safe headroom below Neon Free plan's 5 GB limit
+// even when staging copies and DB storage are accounted for.
+const DEFAULT_MAX_TOTAL_STORAGE_BYTES = 3.5 * 1024 * 1024 * 1024;
+const STORAGE_QUOTA_LOCK_KEY = 94726101;
+
+type AllocatedRow = {
+  id: string;
+  code: string;
+  storage_path: string;
+  expires_at: string;
+};
 
 function getMaxTotalStorageBytes(): number {
   const configured = Number(process.env.MAX_TOTAL_STORAGE_BYTES);
@@ -26,6 +35,59 @@ function getMaxTotalStorageBytes(): number {
     return configured;
   }
   return DEFAULT_MAX_TOTAL_STORAGE_BYTES;
+}
+
+async function tryAllocateWithQuotaLock(params: {
+  code: string;
+  fileName: string;
+  fileSize: number;
+  fileType: string;
+  stagingPath: string;
+  uploadTokenHash: string;
+  maxTotalBytes: number;
+}): Promise<{ allocated: AllocatedRow | null; quotaExceeded: boolean }> {
+  const sql = getSql();
+  const results = await sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(${STORAGE_QUOTA_LOCK_KEY})`,
+    sql`SELECT COALESCE(SUM(file_size), 0)::bigint AS total_bytes FROM public.shared_files`,
+    sql`
+      INSERT INTO public.shared_files (
+        code,
+        file_name,
+        file_size,
+        file_type,
+        storage_path,
+        status,
+        upload_token_hash,
+        expires_at
+      )
+      SELECT
+        ${params.code},
+        ${params.fileName},
+        ${params.fileSize},
+        ${params.fileType},
+        ${params.stagingPath},
+        'pending',
+        ${params.uploadTokenHash},
+        now() + interval '24 hours'
+      WHERE (SELECT COALESCE(SUM(file_size), 0)::bigint FROM public.shared_files) + ${params.fileSize} <= ${params.maxTotalBytes}
+      ON CONFLICT (code) DO NOTHING
+      RETURNING id, code, storage_path, expires_at
+    `,
+  ]);
+
+  const usageRows = results[1] as Array<{ total_bytes: string | number }>;
+  const insertedRows = results[2] as AllocatedRow[];
+  const currentBytes = Number(usageRows[0]?.total_bytes ?? 0);
+
+  if (insertedRows.length > 0) {
+    return { allocated: insertedRows[0], quotaExceeded: false };
+  }
+
+  return {
+    allocated: null,
+    quotaExceeded: currentBytes + params.fileSize > params.maxTotalBytes,
+  };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -94,39 +156,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       console.warn('Opportunistic cleanup warning:', e);
     });
 
-    // Enforce global storage quota to protect Neon Free plan 5 GB limit
     const maxTotalBytes = getMaxTotalStorageBytes();
-    const usageRows = (await sql`
-      SELECT COALESCE(SUM(file_size), 0)::bigint AS total_bytes
-      FROM public.shared_files
-    `) as Array<{ total_bytes: string | number }>;
-    let totalBytes = Number(usageRows[0]?.total_bytes ?? 0);
-
-    if (totalBytes + metaValidation.fileSize > maxTotalBytes) {
-      await cleanupExpiredFiles({ force: true, limit: 200 }).catch(() => {});
-      const recheckRows = (await sql`
-        SELECT COALESCE(SUM(file_size), 0)::bigint AS total_bytes
-        FROM public.shared_files
-      `) as Array<{ total_bytes: string | number }>;
-      totalBytes = Number(recheckRows[0]?.total_bytes ?? 0);
-
-      if (totalBytes + metaValidation.fileSize > maxTotalBytes) {
-        return sendJson(res, 507, {
-          error: 'Temporary storage capacity limit reached. Please try again later.',
-        });
-      }
-    }
-
     const uploadToken = generatePrivateToken();
     const uploadTokenHash = hashPrivateToken(uploadToken);
     const sanitizedName = sanitizeStorageFileName(metaValidation.fileName);
 
-    let allocatedRow: {
-      id: string;
-      code: string;
-      storage_path: string;
-      expires_at: string;
-    } | null = null;
+    let allocatedRow: AllocatedRow | null = null;
+    let cleanedForQuota = false;
 
     if (requestedCode) {
       // Purge specifically if the requested code belongs to an expired or abandoned pending record
@@ -160,83 +196,83 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
 
       const cleanCode = requestedCode.slice(1);
-      // Upload to a staging prefix; complete.ts promotes to immutable uploads/ key
       const stagingPath = `pending/${cleanCode}/${crypto.randomUUID()}-${sanitizedName}`;
-      const inserted = (await sql`
-        INSERT INTO public.shared_files (
-          code,
-          file_name,
-          file_size,
-          file_type,
-          storage_path,
-          status,
-          upload_token_hash,
-          expires_at
-        )
-        VALUES (
-          ${requestedCode},
-          ${metaValidation.fileName},
-          ${metaValidation.fileSize},
-          ${metaValidation.resolvedMime},
-          ${stagingPath},
-          'pending',
-          ${uploadTokenHash},
-          now() + interval '24 hours'
-        )
-        ON CONFLICT (code) DO NOTHING
-        RETURNING id, code, storage_path, expires_at
-      `) as Array<{
-        id: string;
-        code: string;
-        storage_path: string;
-        expires_at: string;
-      }>;
 
-      if (inserted.length === 0) {
+      let attempt = await tryAllocateWithQuotaLock({
+        code: requestedCode,
+        fileName: metaValidation.fileName,
+        fileSize: metaValidation.fileSize,
+        fileType: metaValidation.resolvedMime,
+        stagingPath,
+        uploadTokenHash,
+        maxTotalBytes,
+      });
+
+      if (attempt.quotaExceeded && !cleanedForQuota) {
+        cleanedForQuota = true;
+        await cleanupExpiredFiles({ force: true, limit: 200 }).catch(() => {});
+        attempt = await tryAllocateWithQuotaLock({
+          code: requestedCode,
+          fileName: metaValidation.fileName,
+          fileSize: metaValidation.fileSize,
+          fileType: metaValidation.resolvedMime,
+          stagingPath,
+          uploadTokenHash,
+          maxTotalBytes,
+        });
+      }
+
+      if (attempt.quotaExceeded) {
+        return sendJson(res, 507, {
+          error: 'Temporary storage capacity limit reached. Please try again later.',
+        });
+      }
+
+      if (!attempt.allocated) {
         return sendJson(res, 409, {
           error: `Code "${requestedCode}" is already in use. Please choose another code.`,
         });
       }
 
-      allocatedRow = inserted[0];
+      allocatedRow = attempt.allocated;
     } else {
-      for (let attempt = 0; attempt < 10; attempt++) {
+      for (let i = 0; i < 10; i++) {
         const cleanCode = generateRandomCode(6);
         const candidateCode = `$${cleanCode}`;
         const stagingPath = `pending/${cleanCode}/${crypto.randomUUID()}-${sanitizedName}`;
 
-        const inserted = (await sql`
-          INSERT INTO public.shared_files (
-            code,
-            file_name,
-            file_size,
-            file_type,
-            storage_path,
-            status,
-            upload_token_hash,
-            expires_at
-          )
-          VALUES (
-            ${candidateCode},
-            ${metaValidation.fileName},
-            ${metaValidation.fileSize},
-            ${metaValidation.resolvedMime},
-            ${stagingPath},
-            'pending',
-            ${uploadTokenHash},
-            now() + interval '24 hours'
-          )
-          ON CONFLICT (code) DO NOTHING
-          RETURNING id, code, storage_path, expires_at
-        `) as Array<{
-          id: string;
-          code: string;
-          storage_path: string;
-          expires_at: string;
-        }>;
+        let attempt = await tryAllocateWithQuotaLock({
+          code: candidateCode,
+          fileName: metaValidation.fileName,
+          fileSize: metaValidation.fileSize,
+          fileType: metaValidation.resolvedMime,
+          stagingPath,
+          uploadTokenHash,
+          maxTotalBytes,
+        });
 
-        if (inserted.length > 0) {
-          allocatedRow = inserted[0];
+        if (attempt.quotaExceeded && !cleanedForQuota) {
+          cleanedForQuota = true;
+          await cleanupExpiredFiles({ force: true, limit: 200 }).catch(() => {});
+          attempt = await tryAllocateWithQuotaLock({
+            code: candidateCode,
+            fileName: metaValidation.fileName,
+            fileSize: metaValidation.fileSize,
+            fileType: metaValidation.resolvedMime,
+            stagingPath,
+            uploadTokenHash,
+            maxTotalBytes,
+          });
+        }
+
+        if (attempt.quotaExceeded) {
+          return sendJson(res, 507, {
+            error: 'Temporary storage capacity limit reached. Please try again later.',
+          });
+        }
+
+        if (attempt.allocated) {
+          allocatedRow = attempt.allocated;
           break;
         }
       }
