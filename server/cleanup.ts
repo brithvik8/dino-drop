@@ -1,5 +1,5 @@
-import { getSql } from './db';
-import { deleteStorageObject, deleteStorageObjects } from './storage';
+import { getSql } from './db.js';
+import { deleteStorageObject, deleteStorageObjects } from './storage.js';
 
 let lastCleanupAt = 0;
 const CLEANUP_THROTTLE_MS = 5 * 60 * 1000; // 5 minutes

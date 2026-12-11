@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup';
-import { getSql } from '../../server/db';
-import { sanitizeStorageFileName, validateFileMetadata } from '../../server/fileValidation';
+import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup.js';
+import { getSql } from '../../server/db.js';
+import { sanitizeStorageFileName, validateFileMetadata } from '../../server/fileValidation.js';
 import {
   type ApiRequest,
   type ApiResponse,
@@ -14,8 +14,8 @@ import {
   normalizeFileCode,
   readJsonBody,
   sendJson,
-} from '../../server/http';
-import { createPresignedPutUrl } from '../../server/storage';
+} from '../../server/http.js';
+import { createPresignedPutUrl } from '../../server/storage.js';
 
 // Default 4 GiB cap leaves safe headroom below Neon Free plan's 5 GB Object Storage limit
 const DEFAULT_MAX_TOTAL_STORAGE_BYTES = 4 * 1024 * 1024 * 1024;

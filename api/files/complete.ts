@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { purgeSingleFileRecord } from '../../server/cleanup';
-import { getSql } from '../../server/db';
+import { purgeSingleFileRecord } from '../../server/cleanup.js';
+import { getSql } from '../../server/db.js';
 import {
   type AllowedExtension,
   MAX_FILE_SIZE_BYTES,
@@ -8,7 +8,7 @@ import {
   sanitizeStorageFileName,
   verifyFileMagicBytes,
   verifySvgStreamSafety,
-} from '../../server/fileValidation';
+} from '../../server/fileValidation.js';
 import {
   type ApiRequest,
   type ApiResponse,
@@ -19,14 +19,14 @@ import {
   readJsonBody,
   sendJson,
   verifyPrivateToken,
-} from '../../server/http';
+} from '../../server/http.js';
 import {
   copyStorageObject,
   deleteStorageObject,
   headStorageObject,
   readStorageObjectHeadBytes,
   readStorageObjectStream,
-} from '../../server/storage';
+} from '../../server/storage.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'POST') {

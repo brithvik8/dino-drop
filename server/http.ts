@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { ensureRateLimitTable, getSql } from './db';
+import { ensureRateLimitTable, getSql } from './db.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789';
 export const TEXT_CODE_REGEX = /^[A-Z0-9]{6}$/;

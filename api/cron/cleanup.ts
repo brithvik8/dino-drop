@@ -1,11 +1,11 @@
-import { cleanupExpiredFiles } from '../../server/cleanup';
+import { cleanupExpiredFiles } from '../../server/cleanup.js';
 import {
   type ApiRequest,
   type ApiResponse,
   getHeader,
   sendJson,
   timingSafeEqualStrings,
-} from '../../server/http';
+} from '../../server/http.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'GET' && req.method !== 'POST') {

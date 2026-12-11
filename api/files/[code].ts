@@ -1,6 +1,6 @@
-import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup';
-import { getSql } from '../../server/db';
-import { getExtension, isImageExtension } from '../../server/fileValidation';
+import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup.js';
+import { getSql } from '../../server/db.js';
+import { getExtension, isImageExtension } from '../../server/fileValidation.js';
 import {
   type ApiRequest,
   type ApiResponse,
@@ -9,8 +9,8 @@ import {
   getRouteParam,
   normalizeFileCode,
   sendJson,
-} from '../../server/http';
-import { createPresignedGetUrl } from '../../server/storage';
+} from '../../server/http.js';
+import { createPresignedGetUrl } from '../../server/storage.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'GET') {

@@ -1,4 +1,4 @@
-import { getSql } from '../../server/db';
+import { getSql } from '../../server/db.js';
 import {
   type ApiRequest,
   type ApiResponse,
@@ -12,7 +12,7 @@ import {
   readJsonBody,
   sendJson,
   verifyPrivateToken,
-} from '../../server/http';
+} from '../../server/http.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   const rawCode = getRouteParam(req, 'code');
