@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams, Link } from 'react-router-dom';
+import { useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import {
   Save,
   Link as LinkIcon,
@@ -8,54 +8,139 @@ import {
   AlertCircle,
   ArrowLeft,
   ExternalLink,
+  Lock,
 } from 'lucide-react';
-import { supabase, type Snippet } from '@/lib/supabase';
-import { isValidCode, normalizeCode } from '@/lib/code';
+import {
+  createSnippet,
+  getEditToken,
+  getSnippet,
+  saveEditToken,
+  updateSnippet,
+  type Snippet,
+} from '@/lib/api';
+import { isValidSnippetCode, normalizeCode } from '@/lib/code';
 
 type Status = 'idle' | 'saving' | 'saved' | 'error';
 
+function extractTokenFromHash(hash: string): string | null {
+  if (!hash) return null;
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const params = new URLSearchParams(raw);
+  const token = params.get('token')?.trim();
+  return token || null;
+}
+
 export default function Editor() {
   const { code: rawCode } = useParams<{ code: string }>();
+  const location = useLocation();
   const code = rawCode ? normalizeCode(rawCode) : '';
+  const fragmentToken = extractTokenFromHash(location.hash);
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [snippet, setSnippet] = useState<Snippet | null>(null);
   const [text, setText] = useState('');
+  const [canEdit, setCanEdit] = useState(true);
+  const [editToken, setEditToken] = useState<string | null>(() =>
+    code ? getEditToken(code) : null
+  );
+  const [tokenError, setTokenError] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadedCodeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (rawCode && rawCode !== normalizeCode(rawCode)) {
+      navigate(`/e/${normalizeCode(rawCode)}${location.hash}`, { replace: true });
+    }
+  }, [rawCode, location.hash, navigate]);
 
   useEffect(() => {
     let active = true;
     async function load() {
-      if (!rawCode || !isValidCode(normalizeCode(rawCode))) {
+      if (!rawCode || !isValidSnippetCode(normalizeCode(rawCode))) {
         setLoadError('This code is invalid. Codes are 6 characters, A–Z and 2–9.');
         setLoading(false);
         return;
       }
+
       const normalized = normalizeCode(rawCode);
-      const { data, error } = await supabase
-        .from('snippets')
-        .select('*')
-        .eq('code', normalized)
-        .maybeSingle();
-
-      if (!active) return;
-
-      if (error) {
-        setLoadError('Could not reach the database. Please try again.');
-        setLoading(false);
+      if (rawCode !== normalized) {
         return;
       }
-      if (data) {
-        setSnippet(data);
-        setText(data.content);
-      } else {
-        setSnippet(null);
-        setText('');
+
+      // Skip redundant reload after stripping #token=... for the same code
+      if (!fragmentToken && loadedCodeRef.current === normalized) {
+        return;
+      }
+
+      const storedToken = getEditToken(normalized);
+      const tokenToVerify = fragmentToken || storedToken;
+
+      if (fragmentToken) {
+        setTokenError(null);
+      } else if (loadedCodeRef.current !== normalized) {
+        setTokenError(null);
+      }
+
+      try {
+        const res = await getSnippet(normalized, tokenToVerify);
+        if (!active) return;
+
+        if (res.error) {
+          setLoadError(res.error);
+          setLoading(false);
+          return;
+        }
+
+        loadedCodeRef.current = normalized;
+
+        if (res.snippet) {
+          setSnippet(res.snippet);
+          setText(res.snippet.content);
+
+          if (fragmentToken) {
+            if (res.canEdit) {
+              saveEditToken(normalized, fragmentToken);
+              setEditToken(fragmentToken);
+              setCanEdit(true);
+              setTokenError(null);
+            } else {
+              // Invalid link token: never store it; preserve any valid local token if present
+              if (storedToken) {
+                const fallbackRes = await getSnippet(normalized, storedToken);
+                if (!active) return;
+                setEditToken(fallbackRes.canEdit ? storedToken : null);
+                setCanEdit(fallbackRes.canEdit);
+              } else {
+                setEditToken(null);
+                setCanEdit(false);
+              }
+              setTokenError('The edit token in this link is invalid.');
+            }
+          } else {
+            setEditToken(res.canEdit ? storedToken : null);
+            setCanEdit(res.canEdit);
+          }
+        } else {
+          setSnippet(null);
+          setText('');
+          setEditToken(null);
+          setCanEdit(true);
+          if (fragmentToken) {
+            setTokenError('The edit token in this link is invalid or the snippet does not exist.');
+          }
+        }
+
+        if (fragmentToken) {
+          navigate(`/e/${normalized}`, { replace: true });
+        }
+      } catch {
+        if (!active) return;
+        setLoadError('Could not reach the database. Please try again.');
       }
       setLoading(false);
     }
@@ -63,16 +148,10 @@ export default function Editor() {
     return () => {
       active = false;
     };
-  }, [rawCode]);
-
-  useEffect(() => {
-    if (rawCode && rawCode !== normalizeCode(rawCode)) {
-      navigate(`/e/${normalizeCode(rawCode)}`, { replace: true });
-    }
-  }, [rawCode, navigate]);
+  }, [rawCode, fragmentToken, navigate]);
 
   async function handleSave() {
-    if (!isValidCode(code)) {
+    if (!isValidSnippetCode(code)) {
       setSaveError('Invalid code.');
       return;
     }
@@ -80,41 +159,30 @@ export default function Editor() {
     setSaveError(null);
     try {
       if (snippet) {
-        const { error } = await supabase
-          .from('snippets')
-          .update({ content: text })
-          .eq('id', snippet.id);
-        if (error) throw error;
-      } else {
-        const { data, error } = await supabase
-          .from('snippets')
-          .insert({ code, content: text })
-          .select()
-          .maybeSingle();
-        if (error) {
-          if (error.code === '23505') {
-            const { data: existing, error: loadErr } = await supabase
-              .from('snippets')
-              .select('*')
-              .eq('code', code)
-              .maybeSingle();
-            if (loadErr) throw loadErr;
-            if (existing) {
-              const { error: updErr } = await supabase
-                .from('snippets')
-                .update({ content: text })
-                .eq('id', existing.id);
-              if (updErr) throw updErr;
-              setSnippet(existing);
-            } else {
-              throw new Error('Code was taken; could not save.');
-            }
-          } else {
-            throw error;
-          }
-        } else if (data) {
-          setSnippet(data);
+        const token = editToken || getEditToken(code);
+        if (!token) {
+          setCanEdit(false);
+          throw new Error('Unauthorized: missing private edit token for this snippet.');
         }
+        const res = await updateSnippet(code, text, token);
+        if (res.error || !res.snippet) {
+          if (res.status === 401 || res.status === 403) {
+            setCanEdit(false);
+          }
+          throw new Error(res.error || 'Save failed.');
+        }
+        setSnippet(res.snippet);
+      } else {
+        const res = await createSnippet({ code, content: text });
+        if (res.error || !res.snippet) {
+          throw new Error(res.error || 'Could not create snippet.');
+        }
+        setSnippet(res.snippet);
+        if (res.editToken) {
+          setEditToken(res.editToken);
+        }
+        setCanEdit(true);
+        setTokenError(null);
       }
       setStatus('saved');
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -127,7 +195,11 @@ export default function Editor() {
   }
 
   async function handleCopyLink() {
-    const url = `${window.location.origin}/e/${code}`;
+    const activeToken = editToken || getEditToken(code);
+    const url = activeToken
+      ? `${window.location.origin}/e/${code}#token=${encodeURIComponent(activeToken)}`
+      : `${window.location.origin}/e/${code}`;
+
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
@@ -212,6 +284,25 @@ export default function Editor() {
           </div>
         )}
 
+        {tokenError && (
+          <div
+            role="alert"
+            className="mb-4 flex items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{tokenError}</span>
+          </div>
+        )}
+
+        {!isNew && !canEdit && (
+          <div className="mb-4 flex items-center gap-2 rounded-md border border-purple-500/30 bg-[#111111] px-4 py-3 text-sm text-neutral-300">
+            <Lock className="h-4 w-4 shrink-0 text-purple-300" />
+            <span>
+              Read-only view: editing requires the private editor link created with this snippet.
+            </span>
+          </div>
+        )}
+
         <div className="rounded-lg border border-neutral-800 bg-[#111111] shadow-sm">
           <textarea
             value={text}
@@ -219,6 +310,7 @@ export default function Editor() {
               setText(e.target.value);
               setStatus('idle');
             }}
+            readOnly={!isNew && !canEdit}
             placeholder="Type or paste your text here…"
             spellCheck={false}
             className="block h-[60vh] w-full resize-y rounded-lg border-0 bg-transparent p-5 font-mono text-sm leading-relaxed text-white placeholder:text-neutral-500 focus:outline-none focus:ring-0"
@@ -228,13 +320,15 @@ export default function Editor() {
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button
             onClick={handleSave}
-            disabled={status === 'saving'}
+            disabled={status === 'saving' || (!isNew && !canEdit)}
             className="inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:opacity-60"
             style={{
               backgroundColor: '#800080',
             }}
             onMouseEnter={(e) => {
-              if (status !== 'saving') e.currentTarget.style.backgroundColor = '#A020F0';
+              if (status !== 'saving' && (isNew || canEdit)) {
+                e.currentTarget.style.backgroundColor = '#A020F0';
+              }
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.backgroundColor = '#800080';

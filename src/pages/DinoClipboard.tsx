@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Check, Loader2, AlertTriangle, Home } from 'lucide-react';
-import { supabase, type SharedFile } from '@/lib/supabase';
-import { isValidCode, normalizeCode, getFileSharingUrl, getCleanCode } from '@/lib/code';
+import { getSharedFile, getSnippet } from '@/lib/api';
+import { isValidCode, isValidFileCode, isValidSnippetCode, normalizeCode, getFileSharingUrl } from '@/lib/code';
 import { SpinosaurusLogo } from '@/components/SpinosaurusLogo';
 
 type State =
@@ -46,38 +46,44 @@ export default function DinoClipboard() {
         });
         return;
       }
-      const { data, error } = await supabase
-        .from('snippets')
-        .select('content')
-        .eq('code', normalizeCode(rawCode))
-        .maybeSingle();
-      if (!active) return;
-      if (error) {
-        setState({ kind: 'error', message: 'Could not reach the database.' });
-        return;
-      }
-      if (data && data.content) {
-        setState({ kind: 'ready', content: data.content, isFile: false });
-        return;
-      }
+      const normalized = normalizeCode(rawCode);
+      try {
+        if (isValidSnippetCode(normalized)) {
+          const snippetRes = await getSnippet(normalized);
+          if (!active) return;
+          if (snippetRes.error) {
+            setState({ kind: 'error', message: snippetRes.error });
+            return;
+          }
+          if (snippetRes.snippet && snippetRes.snippet.content) {
+            setState({ kind: 'ready', content: snippetRes.snippet.content, isFile: false });
+            return;
+          }
+        }
 
-      // Check if this code belongs to a shared file
-      const { data: fileData, error: fileErr } = await supabase
-        .rpc('get_shared_file', { p_code: rawCode })
-        .maybeSingle();
+        if (isValidFileCode(rawCode)) {
+          const fileRes = await getSharedFile(rawCode);
+          if (!active) return;
+          if (fileRes.error) {
+            setState({ kind: 'error', message: fileRes.error });
+            return;
+          }
+          if (fileRes.file) {
+            const shareUrl = getFileSharingUrl(fileRes.file.code);
+            setState({
+              kind: 'ready',
+              content: shareUrl,
+              isFile: true,
+              fileName: fileRes.file.file_name,
+            });
+            return;
+          }
+        }
 
-      if (!active) return;
-      if (!fileErr && fileData) {
-        const file = fileData as SharedFile;
-        const shareUrl = getFileSharingUrl(file.code);
-        setState({
-          kind: 'ready',
-          content: shareUrl,
-          isFile: true,
-          fileName: file.file_name,
-        });
-      } else {
         setState({ kind: 'notext' });
+      } catch {
+        if (!active) return;
+        setState({ kind: 'error', message: 'Could not reach the database.' });
       }
     }
     load();
