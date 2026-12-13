@@ -31,6 +31,8 @@ import {
   formatFileSize,
   validateFileForUpload,
   uploadSharedFile,
+  EXPIRATION_OPTIONS,
+  type ExpirationOption,
 } from '@/lib/api';
 import { SpinosaurusLogo } from '@/components/SpinosaurusLogo';
 
@@ -90,6 +92,7 @@ export default function Home() {
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [modalFile, setModalFile] = useState<File | null>(null);
   const [modalCustomCode, setModalCustomCode] = useState<string>('');
+  const [modalExpiration, setModalExpiration] = useState<ExpirationOption>('never');
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalDragOver, setModalDragOver] = useState(false);
   const modalFileInputRef = useRef<HTMLInputElement>(null);
@@ -98,6 +101,7 @@ export default function Home() {
     setError(null);
     setModalError(null);
     setModalFile(null);
+    setModalExpiration('never');
     if (codeInput.trim()) {
       setModalCustomCode(getCleanCode(codeInput));
     } else {
@@ -145,7 +149,7 @@ export default function Home() {
       ? '$' + modalCustomCode.trim().toUpperCase()
       : undefined;
 
-    const res = await uploadSharedFile(modalFile, targetCode);
+    const res = await uploadSharedFile(modalFile, targetCode, modalExpiration);
 
     if (!res.success || !res.data) {
       setModalError(res.error || 'Upload failed.');
@@ -516,6 +520,38 @@ export default function Home() {
                 <p className="mt-1 text-xs text-neutral-500">
                   6 to 12 alphanumeric characters. Leave blank for an auto-generated code.
                 </p>
+              </div>
+
+              {/* Expiration Selector */}
+              <div className="mt-4">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-neutral-300 mb-1.5">
+                  Expiration
+                </label>
+                <div
+                  role="radiogroup"
+                  aria-label="File expiration"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                >
+                  {EXPIRATION_OPTIONS.map((opt) => {
+                    const selected = modalExpiration === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => setModalExpiration(opt.value)}
+                        className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+                          selected
+                            ? 'border-[#800080] bg-[#800080]/25 text-white'
+                            : 'border-neutral-700 bg-black/60 text-neutral-300 hover:border-purple-500/60 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {modalError && (

@@ -13,6 +13,18 @@ export type Snippet = {
   updated_at: string;
 };
 
+export type ExpirationOption = 'never' | '24h' | '7d' | '30d';
+
+export const EXPIRATION_OPTIONS: ReadonlyArray<{
+  value: ExpirationOption;
+  label: string;
+}> = [
+  { value: 'never', label: 'Never expire' },
+  { value: '24h', label: '24 hours' },
+  { value: '7d', label: '7 days' },
+  { value: '30d', label: '30 days' },
+];
+
 export type SharedFile = {
   id: string;
   code: string;
@@ -20,7 +32,7 @@ export type SharedFile = {
   file_size: number;
   file_type: string;
   created_at: string;
-  expires_at?: string;
+  expires_at: string | null;
 };
 
 export const MAX_FILE_SIZE_BYTES = 52428800; // 50 MiB (52,428,800 bytes)
@@ -116,6 +128,23 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatExpirationDisplay(expiresAt: string | null | undefined): string {
+  if (!expiresAt) {
+    return 'Never expires';
+  }
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) {
+    return 'Never expires';
+  }
+  return `Expires ${date.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })}`;
 }
 
 export function validateFileForUpload(file: File): { valid: boolean; error?: string } {
@@ -348,7 +377,8 @@ export async function getSharedFile(code: string): Promise<{
 
 export async function uploadSharedFile(
   file: File,
-  customCode?: string
+  customCode?: string,
+  expiration: ExpirationOption = 'never'
 ): Promise<{ success: boolean; data?: SharedFile; error?: string }> {
   const validation = validateFileForUpload(file);
   if (!validation.valid) {
@@ -377,6 +407,7 @@ export async function uploadSharedFile(
         fileSize: file.size,
         fileType: file.type || '',
         customCode: normalizedCustomCode,
+        expiration,
       }),
     });
     const initData = await parseJsonSafe(initRes);

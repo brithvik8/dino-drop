@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup.js';
 import { getSql } from '../../server/db.js';
+import {
+  EXPIRATION_TTL_SECONDS,
+  isFileExpired,
+  parseExpirationOption,
+} from '../../server/expiration.js';
 import { sanitizeStorageFileName, validateFileMetadata } from '../../server/fileValidation.js';
 import {
   type ApiRequest,
@@ -17,16 +22,15 @@ import {
 } from '../../server/http.js';
 import { createPresignedPutUrl } from '../../server/storage.js';
 
-// Default 3.5 GiB cap leaves safe headroom below Neon Free plan's 5 GB limit
-// even when staging copies and DB storage are accounted for.
-const DEFAULT_MAX_TOTAL_STORAGE_BYTES = 3.5 * 1024 * 1024 * 1024;
+// Default 4 GiB global storage quota
+const DEFAULT_MAX_TOTAL_STORAGE_BYTES = 4 * 1024 * 1024 * 1024;
 const STORAGE_QUOTA_LOCK_KEY = 94726101;
 
 type AllocatedRow = {
   id: string;
   code: string;
   storage_path: string;
-  expires_at: string;
+  expires_at: string | null;
 };
 
 function getMaxTotalStorageBytes(): number {
@@ -44,6 +48,7 @@ async function tryAllocateWithQuotaLock(params: {
   fileType: string;
   stagingPath: string;
   uploadTokenHash: string;
+  ttlSeconds: number | null;
   maxTotalBytes: number;
 }): Promise<{ allocated: AllocatedRow | null; quotaExceeded: boolean }> {
   const sql = getSql();
@@ -69,7 +74,10 @@ async function tryAllocateWithQuotaLock(params: {
         ${params.stagingPath},
         'pending',
         ${params.uploadTokenHash},
-        now() + interval '24 hours'
+        CASE
+          WHEN ${params.ttlSeconds}::integer IS NULL THEN NULL
+          ELSE now() + make_interval(secs => ${params.ttlSeconds}::integer)
+        END
       WHERE (SELECT COALESCE(SUM(file_size), 0)::bigint FROM public.shared_files) + ${params.fileSize} <= ${params.maxTotalBytes}
       ON CONFLICT (code) DO NOTHING
       RETURNING id, code, storage_path, expires_at
@@ -116,6 +124,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     fileSize?: unknown;
     fileType?: unknown;
     customCode?: unknown;
+    expiration?: unknown;
   };
   try {
     body = await readJsonBody(req, 32_768);
@@ -135,6 +144,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (!metaValidation.valid) {
     return sendJson(res, 400, { error: metaValidation.error });
   }
+
+  const expirationValidation = parseExpirationOption(body.expiration);
+  if (!expirationValidation.valid) {
+    return sendJson(res, 400, { error: expirationValidation.error });
+  }
+  const expiration = expirationValidation.value;
+  const ttlSeconds = EXPIRATION_TTL_SECONDS[expiration];
 
   const customRaw = typeof body.customCode === 'string' ? body.customCode.trim() : '';
   let requestedCode: string | null = null;
@@ -157,7 +173,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
 
     const maxTotalBytes = getMaxTotalStorageBytes();
-    const uploadToken = generatePrivateToken();
+    const uploadToken = `${expiration}.${generatePrivateToken()}`;
     const uploadTokenHash = hashPrivateToken(uploadToken);
     const sanitizedName = sanitizeStorageFileName(metaValidation.fileName);
 
@@ -175,18 +191,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         id: string;
         storage_path: string;
         status: string;
-        expires_at: string;
+        expires_at: string | null;
         created_at: string;
       }>;
 
       if (existing[0]) {
         const rec = existing[0];
-        const isExpired = new Date(rec.expires_at).getTime() <= Date.now();
+        const expired = isFileExpired(rec.expires_at);
         const isStalePending =
           rec.status === 'pending' &&
           Date.now() - new Date(rec.created_at).getTime() > 15 * 60 * 1000;
 
-        if (isExpired || isStalePending) {
+        if (expired || isStalePending) {
           await purgeSingleFileRecord(rec.id, rec.storage_path);
         } else {
           return sendJson(res, 409, {
@@ -205,6 +221,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         fileType: metaValidation.resolvedMime,
         stagingPath,
         uploadTokenHash,
+        ttlSeconds,
         maxTotalBytes,
       });
 
@@ -218,6 +235,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           fileType: metaValidation.resolvedMime,
           stagingPath,
           uploadTokenHash,
+          ttlSeconds,
           maxTotalBytes,
         });
       }
@@ -248,6 +266,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           fileType: metaValidation.resolvedMime,
           stagingPath,
           uploadTokenHash,
+          ttlSeconds,
           maxTotalBytes,
         });
 
@@ -261,6 +280,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             fileType: metaValidation.resolvedMime,
             stagingPath,
             uploadTokenHash,
+            ttlSeconds,
             maxTotalBytes,
           });
         }
@@ -297,6 +317,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         uploadUrl,
         uploadToken,
         contentType: metaValidation.resolvedMime,
+        expiration,
         expiresAt: allocatedRow.expires_at,
       });
     } catch (signErr) {

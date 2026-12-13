@@ -19,7 +19,10 @@ import {
 import {
   getSharedFile,
   type SharedFile,
+  type ExpirationOption,
+  EXPIRATION_OPTIONS,
   formatFileSize,
+  formatExpirationDisplay,
   validateFileForUpload,
   uploadSharedFile,
 } from '@/lib/api';
@@ -68,6 +71,7 @@ export default function FileDownload() {
   // Upload state when visiting an unclaimed code or /f
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [customCodeInput, setCustomCodeInput] = useState<string>(code ? getCleanCode(code) : '');
+  const [expiration, setExpiration] = useState<ExpirationOption>('never');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -164,7 +168,7 @@ export default function FileDownload() {
       ? '$' + customCodeInput.trim().toUpperCase()
       : (code || undefined);
 
-    const res = await uploadSharedFile(selectedFile, codeToUse);
+    const res = await uploadSharedFile(selectedFile, codeToUse, expiration);
 
     if (!res.success || !res.data) {
       setUploadError(res.error || 'Upload failed.');
@@ -413,6 +417,38 @@ export default function FileDownload() {
               </p>
             </div>
 
+            {/* Expiration Selector */}
+            <div className="mt-5">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-neutral-300 mb-2">
+                Expiration
+              </label>
+              <div
+                role="radiogroup"
+                aria-label="File expiration"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+              >
+                {EXPIRATION_OPTIONS.map((opt) => {
+                  const selected = expiration === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setExpiration(opt.value)}
+                      className={`rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                        selected
+                          ? 'border-[#800080] bg-[#800080]/25 text-white'
+                          : 'border-neutral-700 bg-black/60 text-neutral-300 hover:border-purple-500/60 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {uploadError && (
               <div className="mt-4 flex items-center gap-2 rounded-lg border border-red-900/60 bg-red-950/40 p-3 text-xs text-red-300">
                 <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
@@ -515,6 +551,8 @@ export default function FileDownload() {
                 </span>
                 <span>•</span>
                 <span>Uploaded {uploadedDate}</span>
+                <span>•</span>
+                <span>{formatExpirationDisplay(file.expires_at)}</span>
                 <span>•</span>
                 <span className="font-mono text-purple-400">Code: {file.code}</span>
               </div>

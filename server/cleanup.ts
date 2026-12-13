@@ -30,13 +30,13 @@ export async function cleanupExpiredFiles(options?: {
   const sql = getSql();
   const limit = options?.limit ?? 100;
 
-  // Delete files past 24h expiration AND abandoned pending uploads older than 15 minutes
+  // Delete files past expiration (excluding NULL permanent files) AND abandoned pending uploads older than 15 minutes
   const expiredRows = (await sql`
     SELECT id, storage_path
     FROM public.shared_files
-    WHERE expires_at <= now()
+    WHERE (expires_at IS NOT NULL AND expires_at <= now())
        OR (status = 'pending' AND created_at <= now() - interval '15 minutes')
-    ORDER BY expires_at ASC
+    ORDER BY expires_at ASC NULLS LAST
     LIMIT ${limit}
   `) as Array<{ id: string; storage_path: string }>;
 

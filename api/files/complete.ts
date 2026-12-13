@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import { purgeSingleFileRecord } from '../../server/cleanup.js';
 import { getSql } from '../../server/db.js';
 import {
+  EXPIRATION_TTL_SECONDS,
+  extractExpirationFromUploadToken,
+  isFileExpired,
+} from '../../server/expiration.js';
+import {
   type AllowedExtension,
   MAX_FILE_SIZE_BYTES,
   getExtension,
@@ -85,7 +90,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       status: string;
       upload_token_hash: string;
       created_at: string;
-      expires_at: string;
+      expires_at: string | null;
     }>;
 
     const record = rows[0];
@@ -97,7 +102,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return sendJson(res, 403, { error: 'Invalid upload authorization token.' });
     }
 
-    if (new Date(record.expires_at).getTime() <= Date.now()) {
+    if (isFileExpired(record.expires_at)) {
       await purgeSingleFileRecord(record.id, record.storage_path);
       return sendJson(res, 410, { error: 'Upload session has expired.' });
     }
@@ -170,11 +175,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       throw valErr;
     }
 
-    // 3. Atomically finalize metadata pointing to the validated immutable key
+    // 3. Calculate finite expiration from successful upload completion; NULL for permanent files
+    const expiration = extractExpirationFromUploadToken(uploadToken);
+    const ttlSeconds = EXPIRATION_TTL_SECONDS[expiration];
+
     const updated = (await sql`
       UPDATE public.shared_files
       SET status = 'ready',
-          storage_path = ${finalPath}
+          storage_path = ${finalPath},
+          expires_at = CASE
+            WHEN ${ttlSeconds}::integer IS NULL THEN NULL
+            ELSE now() + make_interval(secs => ${ttlSeconds}::integer)
+          END
       WHERE id = ${record.id}::uuid AND status = 'pending'
       RETURNING id, code, file_name, file_size, file_type, created_at, expires_at
     `) as Array<{
@@ -184,7 +196,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       file_size: number | string;
       file_type: string;
       created_at: string;
-      expires_at: string;
+      expires_at: string | null;
     }>;
 
     const finalized = updated[0];

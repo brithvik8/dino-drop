@@ -1,5 +1,6 @@
 import { cleanupExpiredFiles, purgeSingleFileRecord } from '../../server/cleanup.js';
 import { getSql } from '../../server/db.js';
+import { getRemainingTtlSeconds, isFileExpired } from '../../server/expiration.js';
 import { getExtension, isInlinePreviewableImage } from '../../server/fileValidation.js';
 import {
   type ApiRequest,
@@ -63,7 +64,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       storage_path: string;
       status: string;
       created_at: string;
-      expires_at: string;
+      expires_at: string | null;
     }>;
 
     const record = rows[0];
@@ -71,10 +72,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return sendJson(res, 404, { error: 'File not found.' });
     }
 
-    if (new Date(record.expires_at).getTime() <= Date.now()) {
+    if (isFileExpired(record.expires_at)) {
       await purgeSingleFileRecord(record.id, record.storage_path);
       return sendJson(res, 404, {
-        error: 'This file has expired (24-hour limit) and has been removed.',
+        error: 'This file has expired and has been removed.',
       });
     }
 
@@ -82,12 +83,26 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return sendJson(res, 404, { error: 'File upload is not complete.' });
     }
 
+    // For expiring files, ensure signed URLs cannot outlive the file's expiration timestamp
+    const remainingSeconds = getRemainingTtlSeconds(record.expires_at);
+    if (remainingSeconds !== null && remainingSeconds <= 0) {
+      await purgeSingleFileRecord(record.id, record.storage_path);
+      return sendJson(res, 404, {
+        error: 'This file has expired and has been removed.',
+      });
+    }
+
+    const downloadExpiresIn =
+      remainingSeconds !== null ? Math.max(1, Math.min(300, remainingSeconds)) : 300;
+    const previewExpiresIn =
+      remainingSeconds !== null ? Math.max(1, Math.min(3600, remainingSeconds)) : 3600;
+
     const downloadUrl = await createPresignedGetUrl({
       key: record.storage_path,
       fileName: record.file_name,
       contentType: record.file_type || 'application/octet-stream',
       disposition: 'attachment',
-      expiresInSeconds: 300,
+      expiresInSeconds: downloadExpiresIn,
     });
 
     const ext = getExtension(record.file_name);
@@ -98,7 +113,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           fileName: record.file_name,
           contentType: record.file_type || 'application/octet-stream',
           disposition: 'inline',
-          expiresInSeconds: 3600,
+          expiresInSeconds: previewExpiresIn,
         })
       : null;
 
