@@ -21,7 +21,7 @@ DinoDrop is a lightweight text and file-sharing web app. Share text snippets wit
 ### File sharing
 - Upload supported documents and images up to **50 MiB (52,428,800 bytes) per file** via drag-and-drop or file picker.
 - Choose a custom code containing 6–12 letters or digits, or leave the field blank to generate a 6-character code automatically.
-- File codes use a `#` prefix to distinguish them from text codes (example: `#DBMS2026`). Duplicate active codes are rejected.
+- File codes use a `#` prefix to distinguish them from text codes (example: `#DEMO07`). Duplicate active codes are rejected.
 - Files are uploaded to a staging key (`pending/...`), verified server-side for exact byte size and file header/magic bytes, and promoted to an immutable `uploads/...` key in the private `shared-files` Neon Object Storage bucket.
 - Supported extensions: `.pdf`, `.doc`, `.docx`, `.txt`, `.ppt`, `.pptx`, `.xls`, `.xlsx`, `.mdj`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`.
 - Raster images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) render an inline preview; all files (including `.svg`) download with `Content-Disposition: attachment`.
@@ -33,7 +33,7 @@ DinoDrop is a lightweight text and file-sharing web app. Share text snippets wit
 |---|---|
 | `/` | Create a text snippet, upload a file, or open an existing code. |
 | `/e/:code` | Edit the text snippet associated with a code (or view read-only without a valid edit token). |
-| `/c/:code` | Public clipboard page for a text snippet or shared file link. |
+| `/c/:code` | Public clipboard page for copying a text snippet or copying a shared file link. |
 | `/f` | File upload / file access page. |
 | `/f/#CODE` | File-sharing link. The `#` is part of the file code. |
 
