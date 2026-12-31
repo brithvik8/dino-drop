@@ -54,7 +54,7 @@ export default function FileDownload() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // Extract canonical code ($ABC123) from route parameter (/f/:code) or URL hash (/f/#CODE)
+  // Extract canonical code (#ABC123) from route parameter (/f/:code) or URL hash (/f/#CODE)
   const code = extractFileCode(rawCode, location.hash);
   const [justUploadedLocal, setJustUploadedLocal] = useState(false);
   const isJustUploaded = Boolean((location.state as { justUploaded?: boolean })?.justUploaded) || justUploadedLocal;
@@ -89,7 +89,7 @@ export default function FileDownload() {
       }
 
       if (!isValidFileCode(code)) {
-        setLoadError('Invalid code. File sharing codes are 6 to 12 alphanumeric characters (e.g. $ABC123 or #ABC123).');
+        setLoadError('Invalid code. File sharing codes are 6 to 12 alphanumeric characters (e.g. #ABC123).');
         setLoading(false);
         return;
       }
@@ -165,7 +165,7 @@ export default function FileDownload() {
 
     // If custom code was typed, use it; otherwise use route code or undefined (auto-generate)
     const codeToUse = customCodeInput.trim()
-      ? '$' + customCodeInput.trim().toUpperCase()
+      ? '#' + customCodeInput.trim().toUpperCase()
       : (code || undefined);
 
     const res = await uploadSharedFile(selectedFile, codeToUse, expiration);
@@ -220,7 +220,7 @@ export default function FileDownload() {
   }
 
   async function handleCopyLink() {
-    // Copied sharing link format: https://dinodrop.vercel.app/f/$CODE
+    // Copied sharing link format: https://dinodrop.vercel.app/f/#CODE
     const url = getFileSharingUrl(code);
     try {
       await navigator.clipboard.writeText(url);
@@ -243,8 +243,10 @@ export default function FileDownload() {
   }
 
   async function handleCopyCode() {
+    const clean = getCleanCode(code);
+    const displayCode = `#${clean}`;
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(displayCode);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
     } catch {
@@ -282,7 +284,12 @@ export default function FileDownload() {
   }
 
   if (!file) {
-    const targetCodeDisplay = customCodeInput ? `$${customCodeInput}` : (code || '');
+    const cleanTarget = getCleanCode(code);
+    const targetCodeDisplay = customCodeInput
+      ? `#${customCodeInput}`
+      : cleanTarget
+      ? `#${cleanTarget}`
+      : '';
     return (
       <div className="min-h-screen bg-black text-white">
         <header className="border-b border-neutral-800 bg-[#111111]">
@@ -307,7 +314,7 @@ export default function FileDownload() {
         <main className="mx-auto max-w-2xl px-6 py-12">
           {code ? (
             <div className="mb-6 rounded-xl border border-purple-500/30 bg-purple-500/10 p-4 text-sm text-purple-200">
-              No file exists for code <strong className="font-mono text-white">{code}</strong> yet. Select or drop a document or image below to save and share it under this code.
+              No file exists for code <strong className="font-mono text-white">{targetCodeDisplay}</strong> yet. Select or drop a document or image below to save and share it under this code.
             </div>
           ) : (
             <div className="mb-6 text-center">
@@ -397,7 +404,7 @@ export default function FileDownload() {
               </div>
               <div className="relative flex items-center">
                 <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 font-mono text-base font-bold text-purple-400 pointer-events-none select-none">
-                  $
+                  #
                 </span>
                 <input
                   type="text"
@@ -485,6 +492,8 @@ export default function FileDownload() {
     month: 'short',
     day: 'numeric',
   });
+  const cleanFileCode = getCleanCode(file.code || code);
+  const displayFileCode = `#${cleanFileCode}`;
 
   return (
     <div className="min-h-screen bg-black text-white">
@@ -499,7 +508,7 @@ export default function FileDownload() {
           <div className="flex items-center gap-3">
             <span className="text-xs uppercase tracking-wider text-neutral-400">File Code:</span>
             <span className="font-mono text-lg font-semibold tracking-widest text-purple-300">
-              {code}
+              {displayFileCode}
             </span>
             <button
               type="button"
@@ -554,7 +563,7 @@ export default function FileDownload() {
                 <span>•</span>
                 <span>{formatExpirationDisplay(file.expires_at)}</span>
                 <span>•</span>
-                <span className="font-mono text-purple-400">Code: {file.code}</span>
+                <span className="font-mono text-purple-400">Code: {displayFileCode}</span>
               </div>
             </div>
           </div>

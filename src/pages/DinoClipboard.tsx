@@ -47,8 +47,9 @@ export default function DinoClipboard() {
         return;
       }
       const normalized = normalizeCode(rawCode);
+      const isPrefixedFile = normalized.startsWith('#');
       try {
-        if (isValidSnippetCode(normalized)) {
+        if (!isPrefixedFile && isValidSnippetCode(normalized)) {
           const snippetRes = await getSnippet(normalized);
           if (!active) return;
           if (snippetRes.error) {
@@ -59,10 +60,12 @@ export default function DinoClipboard() {
             setState({ kind: 'ready', content: snippetRes.snippet.content, isFile: false });
             return;
           }
+          setState({ kind: 'notext' });
+          return;
         }
 
-        if (isValidFileCode(rawCode)) {
-          const fileRes = await getSharedFile(rawCode);
+        if (isPrefixedFile && isValidFileCode(normalized)) {
+          const fileRes = await getSharedFile(normalized);
           if (!active) return;
           if (fileRes.error) {
             setState({ kind: 'error', message: fileRes.error });

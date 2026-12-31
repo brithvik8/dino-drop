@@ -4,7 +4,7 @@ import { ensureRateLimitTable, getSql } from './db.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789';
 export const TEXT_CODE_REGEX = /^[A-Z0-9]{6}$/;
-export const FILE_CODE_REGEX = /^\$[A-Z0-9]{6,12}$/;
+export const FILE_CODE_REGEX = /^#[A-Z0-9]{6,12}$/;
 export const MAX_SNIPPET_LENGTH = 512_000;
 
 export type ApiRequest = IncomingMessage & {
@@ -28,8 +28,9 @@ export function normalizeSnippetCode(raw: string): string {
 }
 
 export function normalizeFileCode(raw: string): string {
-  const clean = raw.trim().replace(/^[#$]+/, '').toUpperCase();
-  return clean ? `$${clean}` : '';
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return '';
+  return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
 }
 
 export function generatePrivateToken(): string {
