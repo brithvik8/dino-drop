@@ -1,6 +1,5 @@
 import {
   getCanonicalFileCode,
-  getCleanCode,
   isValidFileCode,
   normalizeCode,
 } from './code';
@@ -349,11 +348,11 @@ export async function getSharedFile(code: string): Promise<{
   error?: string;
   status: number;
 }> {
-  const clean = getCleanCode(code);
-  if (!clean) {
+  const canonical = getCanonicalFileCode(code);
+  if (!canonical || !isValidFileCode(canonical)) {
     return { status: 400, file: null, error: 'Invalid code.' };
   }
-  const res = await fetch(`/api/files/${encodeURIComponent(clean)}`, {
+  const res = await fetch(`/api/files/${encodeURIComponent(canonical)}`, {
     method: 'GET',
   });
   if (res.status === 404) {
@@ -387,14 +386,15 @@ export async function uploadSharedFile(
 
   let normalizedCustomCode: string | undefined;
   if (customCode && customCode.trim()) {
-    const canonical = getCanonicalFileCode(customCode);
-    if (!isValidFileCode(canonical)) {
+    const trimmed = customCode.trim();
+    const withPrefix = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+    if (!isValidFileCode(withPrefix)) {
       return {
         success: false,
-        error: 'Custom code must be 6 to 12 alphanumeric characters (e.g. $ABC123 or ABC123).',
+        error: 'Custom code must be 6 to 12 alphanumeric characters (e.g. #ABC123).',
       };
     }
-    normalizedCustomCode = canonical;
+    normalizedCustomCode = normalizeCode(withPrefix);
   }
 
   try {

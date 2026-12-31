@@ -158,7 +158,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const canonical = normalizeFileCode(customRaw);
     if (!FILE_CODE_REGEX.test(canonical)) {
       return sendJson(res, 400, {
-        error: 'Custom code must be 6 to 12 alphanumeric characters (e.g. $ABC123 or ABC123).',
+        error: 'Custom code must be 6 to 12 alphanumeric characters (e.g. #ABC123).',
       });
     }
     requestedCode = canonical;
@@ -256,7 +256,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     } else {
       for (let i = 0; i < 10; i++) {
         const cleanCode = generateRandomCode(6);
-        const candidateCode = `$${cleanCode}`;
+        const candidateCode = `#${cleanCode}`;
         const stagingPath = `pending/${cleanCode}/${crypto.randomUUID()}-${sanitizedName}`;
 
         let attempt = await tryAllocateWithQuotaLock({

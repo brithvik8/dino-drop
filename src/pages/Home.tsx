@@ -27,7 +27,6 @@ import {
 } from '@/lib/code';
 import {
   createSnippet,
-  getSharedFile,
   formatFileSize,
   validateFileForUpload,
   uploadSharedFile,
@@ -146,7 +145,7 @@ export default function Home() {
     setModalError(null);
 
     const targetCode = modalCustomCode.trim()
-      ? '$' + modalCustomCode.trim().toUpperCase()
+      ? '#' + modalCustomCode.trim().toUpperCase()
       : undefined;
 
     const res = await uploadSharedFile(modalFile, targetCode, modalExpiration);
@@ -180,10 +179,10 @@ export default function Home() {
       return;
     }
 
-    // If code begins with '#' or '$', it is a file sharing code
-    if (normalized.startsWith('#') || normalized.startsWith('$')) {
+    // '#' prefix = file sharing
+    if (normalized.startsWith('#')) {
       if (!isValidFileCode(normalized)) {
-        setError('File sharing codes must be 6 to 12 alphanumeric characters (e.g. $ABC123 or #ABC123).');
+        setError('File sharing codes must be 6 to 12 alphanumeric characters (e.g. #ABC123).');
         return;
       }
       const clean = getCleanCode(normalized);
@@ -191,31 +190,13 @@ export default function Home() {
       return;
     }
 
-    // If code has 7 to 12 alphanumeric characters, route directly as a file code
-    if (/^[A-Z0-9]{7,12}$/.test(normalized)) {
-      navigate(`/f/#${normalized}`);
-      return;
-    }
-
-    // If it's a standard 6-character alphanumeric code (e.g. ABC123)
+    // Unprefixed codes are strictly text codes (6 uppercase alphanumeric characters)
     if (isValidSnippetCode(normalized)) {
-      // Check if this code was registered as a shared file first
-      try {
-        const { file } = await getSharedFile(normalized);
-        if (file) {
-          const clean = getCleanCode(file.code || normalized);
-          navigate(`/f/#${clean}`);
-          return;
-        }
-      } catch {
-        // Fallback to text editor
-      }
-
       navigate(`/e/${normalized}`);
       return;
     }
 
-    setError('Enter a valid code (e.g. ABC123 for text or $ABC123 for files).');
+    setError('Enter a valid code (e.g. ABC123 for text or #ABC123 for files).');
   }
 
   async function handleCopyCode(code: string) {
@@ -229,7 +210,7 @@ export default function Home() {
   }
 
   async function handleCopyLink(code: string) {
-    // Copied sharing link format: https://dinodrop.vercel.app/f/$CODE
+    // Copied sharing link format: https://dinodrop.vercel.app/f/#CODE
     const url = getFileSharingUrl(code);
     try {
       await navigator.clipboard.writeText(url);
@@ -371,7 +352,7 @@ export default function Home() {
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value)}
               placeholder="Enter Code"
-              maxLength={12}
+              maxLength={13}
               aria-label="Sharing code"
               className="w-full rounded-lg border border-[#333333] bg-[#111111] px-4 py-3 text-center text-lg font-mono uppercase tracking-widest text-white placeholder:font-sans placeholder:tracking-normal placeholder:text-[#888888] focus:border-[#800080] focus:outline-none focus:ring-2 focus:ring-[#800080]/40"
             />
@@ -384,7 +365,7 @@ export default function Home() {
             </button>
           </form>
           <p className="mt-2 text-center text-xs text-neutral-500">
-            Tip: Use <span className="font-mono text-purple-400">$CODE</span> (e.g. <span className="font-mono text-purple-400">$MYFILE</span>) for files, or <span className="font-mono text-purple-400">CODE</span> for text notes.
+            Tip: Use <span className="font-mono text-purple-400">#CODE</span> (e.g. <span className="font-mono text-purple-400">#MYFILE</span>) for files, or <span className="font-mono text-purple-400">CODE</span> for text notes.
           </p>
         </div>
 
@@ -502,7 +483,7 @@ export default function Home() {
                 </div>
                 <div className="relative flex items-center">
                   <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 font-mono text-base font-bold text-purple-400 pointer-events-none select-none">
-                    $
+                    #
                   </span>
                   <input
                     type="text"
@@ -585,7 +566,7 @@ export default function Home() {
                   ) : (
                     <>
                       <Upload className="h-4 w-4" />
-                      Upload File {modalCustomCode ? `to $${modalCustomCode}` : ''}
+                      Upload File {modalCustomCode ? `to #${modalCustomCode}` : ''}
                     </>
                   )}
                 </button>

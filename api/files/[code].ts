@@ -38,7 +38,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const canonicalCode = normalizeFileCode(rawCode);
   if (!canonicalCode || !FILE_CODE_REGEX.test(canonicalCode)) {
     return sendJson(res, 400, {
-      error: 'Invalid code. File sharing codes are 6 to 12 alphanumeric characters (e.g. $ABC123 or #ABC123).',
+      error: 'Invalid code. File sharing codes are 6 to 12 alphanumeric characters (e.g. #ABC123).',
     });
   }
 
